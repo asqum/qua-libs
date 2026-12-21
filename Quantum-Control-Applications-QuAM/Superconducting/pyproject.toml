@@ -32,6 +32,9 @@ dependencies = [
     "openpyxl==3.1.5",  
 ]
 
+[project.scripts]
+as-qualibrate = "quam_libs.cli:main"
+
 [tool.poetry]
 packages = [{ include = "quam_libs" }]
 
