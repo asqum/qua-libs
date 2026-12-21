@@ -92,11 +92,21 @@ To ensure QUAlibrate is installed and configured correctly:
 
 You should see the QUAlibrate web UI, listing the calibration nodes found in your configured `calibrations` directory.
 
-> **_NOTE:_**  If any nodes weren't loaded properly due to an 'illegal character', you might have to modify the following file:
+> **_NOTE (Windows):_** If the system locale is not UTF-8 (e.g. Korean, Chinese or Japanese), `qualibrate start` can fail to load the calibration library with
+> `UnicodeDecodeError: 'cp949' codec can't decode byte ...`. qualibrate < 0.4.0 reads node files with the locale encoding, and some nodes contain non-ASCII characters such as `→` or `µ`.
 >
-> In **C:\Users\<user_name>\anaconda3\envs\qualibrate_env\lib\site-packages\qualibrate\q_runnnable.py**
-> 
-> on line #31: `contents = file.read_text(encoding="utf-8", errors="ignore")`
+> Start QUAlibrate with the launcher installed by this package instead. It runs `qualibrate` with Python's UTF-8 mode (`PYTHONUTF8=1`) and accepts the same arguments:
+>
+> ```bash
+> as-qualibrate start
+> ```
+>
+> Alternatively, enable UTF-8 mode for the conda environment once, then keep using `qualibrate start`:
+>
+> ```bash
+> conda env config vars set PYTHONUTF8=1 -n qualibrate_env
+> conda deactivate && conda activate qualibrate_env
+> ```
 
 ## Creating the QUAM State
 
