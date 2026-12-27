@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "QuAM Components for Quantum Control"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.13"
 keywords = []
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -14,15 +14,15 @@ classifiers = [
 dependencies = [
     "ipykernel",
     "quam==0.4.2",
-    "qualang-tools==0.20.0",
+    "qualang-tools==0.24.0",
     "xarray",
     "lmfit",
     "qiskit-experiments",
     "qiskit-aer",
     "seaborn",
     "tqdm",
-    "qualibrate==0.2.2",
-    "qualibrate-config==0.1.11",
+    "qualibrate==2.1.0",
+    "qualibrate-config==0.1.14",
     "qm-qua>=1.4.1",
     "tomli>=2.0.1; python_version < '3.11'",
     "colorama",

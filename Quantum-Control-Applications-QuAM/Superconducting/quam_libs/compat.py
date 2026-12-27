@@ -51,15 +51,29 @@ try:
 except ImportError:
     from qualibrate.core.storage.local_storage_manager import LocalStorageManager
 
+# qualibrate.models.run_mode → qualibrate.core.models.run_mode
+try:
+    from qualibrate.models.run_mode import RunModes
+except ImportError:
+    from qualibrate.core.models.run_mode import RunModes
+
+# qualibrate.q_runnnable → qualibrate.core.q_runnnable
+try:
+    from qualibrate.q_runnnable import run_modes_ctx
+except ImportError:
+    from qualibrate.core.q_runnnable import run_modes_ctx
+
 __all__ = [
     "BasicOrchestrator",
     "GraphParameters",
     "QualibrationGraph",
     "QualibrationLibrary",
+    "RunModes",
     "RunnableParameters",
     "get_config_path",
     "get_node_dir_path",
     "get_quam_state_path",
     "get_settings",
     "LocalStorageManager",
+    "run_modes_ctx",
 ]
