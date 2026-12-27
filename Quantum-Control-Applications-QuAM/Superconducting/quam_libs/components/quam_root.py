@@ -59,16 +59,36 @@ class QuAM(QuamRoot):
 
     @classmethod
     def get_quam_state_path(cls) -> Optional[Path]:
-        qualibrate_config_path = Path.home() / ".qualibrate" / "config.toml"
+        # 1) Prefer qualibrate's official config resolver (merges projects/<project>/config.toml)
+        try:
+            from qualibrate_config.resolvers import get_qualibrate_config, get_qualibrate_config_path
+            from quam_libs.compat import get_quam_state_path as _resolve_quam_state_path
+
+            qs = get_qualibrate_config(get_qualibrate_config_path())
+            state_path = _resolve_quam_state_path(qs)
+            if state_path is not None:
+                return Path(state_path)
+        except Exception:
+            pass
+
+        # 2) Fallback: read ~/.qualibrate/config.toml and projects/<project>/config.toml directly
+        qualibrate_dir = Path.home() / ".qualibrate"
+        qualibrate_config_path = qualibrate_dir / "config.toml"
 
         if qualibrate_config_path.exists():
             config = tomllib.loads(qualibrate_config_path.read_text())
+            project = config.get("qualibrate", {}).get("project")
+            if project:
+                project_cfg = qualibrate_dir / "projects" / project / "config.toml"
+                if project_cfg.exists():
+                    proj_data = tomllib.loads(project_cfg.read_text())
+                    proj_state = proj_data.get("quam", {}).get("state_path")
+                    if proj_state is not None:
+                        return Path(proj_state)
             quam_state_path = config.get("quam", {}).get("state_path", None)
             if quam_state_path is not None:
-                quam_state_path = Path(quam_state_path)
-            return quam_state_path
-        else:
-            return None
+                return Path(quam_state_path)
+        return None
 
     @classmethod
     def load(cls, *args, **kwargs) -> "QuAM":

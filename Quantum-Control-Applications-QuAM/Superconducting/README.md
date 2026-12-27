@@ -15,7 +15,7 @@
 ## Installation
 
 ### Prerequisites
- - **Python**: Version 3.9 to 3.12 is supported.
+ - **Python**: Version 3.10 to 3.12 is supported.
  - **Python Virtual Environment**: Strongly recommended to avoid dependency conflicts. You can create one using **[conda](https://www.anaconda.com/download)**: Anaconda's virtual environment manager as follows:
      ```bash
      conda create -n qualibrate_env python=3.10
@@ -92,7 +92,7 @@ To ensure QUAlibrate is installed and configured correctly:
 
 You should see the QUAlibrate web UI, listing the calibration nodes found in your configured `calibrations` directory.
 
-> **_NOTE:_**  If any nodes weren't loaded properly due to an 'illegal character', you might have to modify the following file:
+> **_NOTE (qualibrate 0.2.x only — not applicable to qualibrate >= 1.x, which ships compiled sources):_**  If any nodes weren't loaded properly due to an 'illegal character', you might have to modify the following file:
 >
 > In **C:\Users\<user_name>\anaconda3\envs\qualibrate_env\lib\site-packages\qualibrate\q_runnnable.py**
 > 

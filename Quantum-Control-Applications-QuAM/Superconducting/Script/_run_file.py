@@ -30,8 +30,7 @@ SUPERCONDUCTING_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(SUPERCONDUCTING_DIR))
 
 from qualibrate import QualibrationNode  # noqa: E402
-from qualibrate.models.run_mode import RunModes  # noqa: E402
-from qualibrate.q_runnnable import run_modes_ctx  # noqa: E402
+from quam_libs.compat import RunModes, run_modes_ctx  # noqa: E402
 
 # --- 批次中斷時追蹤 QOP / 子行程（僅 --batch 啟用）---
 _active_qm: Any = None
