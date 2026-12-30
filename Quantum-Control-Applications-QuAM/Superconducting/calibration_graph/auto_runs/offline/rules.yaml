@@ -1,0 +1,215 @@
+# Rule table for unattended single-qubit calibration.
+# For each step the FIRST rule whose `when` is true decides. If none matches, the step goes to review: nothing is accepted by default.
+# `when` may use: numbers from measure.py, facts about this run (known, tries, ...) and limits below. A number that could not be measured is never true.
+# do: accept  -> store `save` and go on        retry -> same step again with changed settings
+#     goto    -> back to an earlier step        keep  -> leave the stored value alone and go on
+#     review  -> stop this qubit, roll back, leave the figure for a person (or Claude)
+# tries = how often a rule may fire for one qubit; after that, `then` applies (default: review).
+# node = settings of the lab node, set = values in the working copy. Live is never written.
+
+limits:                     # enforced by code on every action, whatever a rule asks for
+  drive_amp: 0.95           # pi amplitude
+  drive_factor: 1.9         # spectroscopy drive factor
+  drive_factor_x_amp: 0.95  # factor x saturation amplitude: stay below full scale
+  pi_len_ns: 2000
+  ro_amp: 0.2               # also never above the last power where the resonator was still dressed (from 02c)
+  if_hz: 400.0e+6           # distance from the LO
+  z_volt: 0.9
+  averages: 4000
+  points: 1000
+  wait_ns: 250000
+  minutes_per_run: 45
+  tries_per_step: 5
+  actions_per_qubit: 25     # retries and jumps back, all steps together
+  lo_ghz: [1.5, 5.4]
+  search_ghz: [2.4, 5.2]
+  search_window_mhz: 780
+
+rules:
+# ---------------------------------------------------------------- program errors (no data saved)
+- {id: err-if-range, step: [any], when: "crash and 'if_range' in error", do: goto, to: move_lo, tries: 1,
+   why: "The scan would leave the LO's IF range. Recentre the drive LO on the qubit first.", seen: "q4 03a, q5 03a, q4 f02half"}
+- {id: err-07c-empty, step: [07c], when: "crash and 'all_nan' in error", do: retry, node: {outliers_threshold: 0.7}, tries: 1, then: keep,
+   why: "No power passed the outlier limit. Loosen it once.", seen: "q3 07c overnight"}
+- {id: err-other, step: [any], when: "crash", do: retry, tries: 1,
+   why: "One repeat for a passing glitch; a second crash needs a person.", seen: "q1 06, q2 T2e"}
+
+# ---------------------------------------------------------------- 00sweet / 02b: flux map -> sweet spot
+- {id: flux-no-line, step: [02b], when: "not has_z_line", do: keep,
+   why: "The device file says there is no Z line, so the map means nothing.", seen: "q5, q6"}
+- {id: flux-flat, step: [02b], when: "mod < max(0.3e6, 4 * mod_noise)", do: keep, flag: "Z line gives no response: check cable, fridge line and bond",
+   why: "The resonator does not move, so any fitted sweet spot is meaningless.", seen: "q2"}
+- {id: flux-part-period, step: [02b], when: "periods_seen < 0.8 or wave_r2 < 0.7", do: retry, node: {num_flux_points: 121, num_averages: "min(2 * averages, 1500)"}, tries: 1, then: keep,
+   why: "Less than one clean period: take a better map once.", seen: ""}
+- {id: flux-ok, step: [02b], when: "wave_r2 >= 0.7 and 0.8 <= periods_seen <= 6", do: accept, save: {z_offset: offset, flux_period: period},
+   why: "Clear periodic modulation."}
+
+# ---------------------------------------------------------------- 02a / 02c: resonator
+- {id: res-weak, step: [02a], when: "dip_z < 8", do: retry, node: {num_averages: "3 * averages", frequency_span_in_mhz: 30}, tries: 2,
+   why: "No clear dip.", seen: ""}
+- {id: res-edge, step: [02a], when: "edge < 0.1", do: retry, set: {ro_f: dip_f}, tries: 2,
+   why: "The dip sits at the edge of the scan.", seen: ""}
+- {id: res-neighbour, step: [02a], when: "near_other_resonator(dip_f)", do: review,
+   why: "This is another qubit's resonator.", seen: "q6 scan landed on q5"}
+- {id: res-moved, step: [02a], when: "dip_z >= 8 and abs(moved) >= 5e6", do: retry, set: {ro_f: dip_f}, node: {frequency_span_in_mhz: 10, frequency_step_in_mhz: 0.05}, tries: 2,
+   why: "Clear dip, but far from where it was expected. Centre on it and look again.", seen: "q4, q6"}
+- {id: res-ok, step: [02a], when: "dip_z >= 8 and edge >= 0.1 and abs(moved) < 5e6", do: accept, save: {ro_f: dip_f},
+   why: "Use the measured dip: the node's fit landed up to 1.7 MHz away on lopsided lines.", seen: "q1, q2, q3"}
+- {id: punch-weak, step: [02c], when: "dressed_z < 8 or bare_z < 8 or edge < 0.05", do: retry, node: {num_averages: "3 * averages", frequency_span_in_mhz: 20}, tries: 1,
+   why: "One of the two dips is not resolved.", seen: ""}
+- {id: punch-wrong-way, step: [02c], when: "chi_shift < -2 * step_f", do: review,
+   why: "The dip moves up with power. A qubit below its resonator makes it move down, so this is not this qubit's dip.", seen: "6.334 GHz on the previous chip"}
+- {id: punch-too-coarse, step: [02c], when: "abs(chi_shift) < 2 * step_f and step_f > 30e3", do: retry, node: {frequency_step_in_mhz: 0.02, frequency_span_in_mhz: 3, max_power_dbm: -4}, tries: 1,
+   why: "A shift of a few hundred kHz hides in coarse steps. Never call a qubit dead from a coarse map.", seen: "q6"}
+- {id: punch-none, step: [02c], when: "abs(chi_shift) < max(0.05e6, 2 * step_f)", do: review,
+   why: "No dispersive shift even with fine steps: qubit may be missing.", seen: ""}
+- {id: punch-ok, step: [02c], when: "dressed_z >= 8 and bare_z >= 8 and abs(chi_shift) <= 6e6 and last_dressed_dbm > -60", do: accept, save: {ro_f: dressed, dressed_f: dressed, bare_f: bare, ro_max_dbm: last_dressed_dbm, ro_amp: "dbm_to_amp(last_dressed_dbm - 6)"},
+   why: "Both dips clear. Read out 6 dB below the jump, not at the node's own pick.", seen: "q1 node pick was on the bare branch"}
+
+# ---------------------------------------------------------------- 03a wide: search for an unknown line (span > 300 MHz)
+- {id: search-second, step: [search], when: "z >= 8 and (excluded(peak_f) or near_other_qubit(peak_f)) and second_z >= 7 and not excluded(second_f) and not near_other_qubit(second_f)", do: retry, set: {f01: second_f}, node: {frequency_span_in_mhz: 40, frequency_step_in_mhz: 0.2, num_averages: 1000}, tries: 3, then: search_next,
+   why: "The strongest line here is already ruled out or belongs to a neighbour. Look at the next one.", seen: ""}
+- {id: search-hit, step: [search], when: "z >= 8 and points_on_line >= 2 and not excluded(peak_f) and not near_other_qubit(peak_f)", do: goto, to: 03a, set: {f01: peak_f, drive_lo: "peak_f + 0.1e9"}, node: {frequency_span_in_mhz: 30, frequency_step_in_mhz: 0.1, operation_amplitude_factor: "drive / 10", num_averages: 1000}, tries: 4,
+   why: "A real line. Look again, finer and ten times weaker: f01 survives, two-photon lines do not.", seen: "q4, q5, q6"}
+- {id: search-hint, step: [search], when: "z >= 5.5 and not excluded(peak_f) and not near_other_qubit(peak_f)", do: retry, set: {f01: peak_f}, node: {frequency_span_in_mhz: 100, frequency_step_in_mhz: 0.25, num_averages: "2 * averages"}, tries: 3, then: search_next,
+   why: "Maybe a line: zoom in with more averages before believing it.", seen: ""}
+- {id: search-empty, step: [search], when: "z == z", do: search_next, tries: 12,
+   why: "Nothing here. Next window; when all are done the qubit goes to review.", seen: "q4, q5 overnight"}
+
+# ---------------------------------------------------------------- 03a: f01
+- {id: spec-nothing, step: [03a], when: "z < 6 and averages < 1200", do: retry, node: {num_averages: "3 * averages", frequency_step_in_mhz: "max(0.1, step / 2e6)"}, tries: 2, then: search,
+   why: "Noise alone reaches 5 on this score.", seen: "q1"}
+- {id: spec-nothing-wider, step: [03a], when: "z < 6", do: retry, node: {operation_amplitude_factor: "8 * drive", frequency_span_in_mhz: "min(3 * span / 1e6, 200)"}, tries: 2, then: search,
+   why: "Still nothing: stronger and wider, up to full drive, then a full search.", seen: ""}
+- {id: spec-two-lines, step: [03a], when: "z < 9 and second_z > 0.65 * z and averages < 2500", do: retry, node: {num_averages: "3 * averages"}, tries: 1,
+   why: "Two features of about the same height: one may be a glitch.", seen: "q1 #3 locked onto the wrong one"}
+- {id: spec-edge, step: [03a], when: "edge < 0.06", do: retry, set: {f01: peak_f}, tries: 2, then: search,
+   why: "The line is cut off by the edge of the scan.", seen: "q2 #3, #13"}
+- {id: spec-excluded, step: [03a], when: "excluded(peak_f)", do: goto, to: search, tries: 2,
+   why: "This line was already shown not to be f01.", seen: "q2 3.305, q5 3.927 GHz"}
+- {id: spec-other-qubit, step: [03a], when: "near_other_qubit(peak_f)", do: goto, to: search, tries: 1,
+   why: "This is a neighbour's line.", seen: ""}
+- {id: spec-broad, step: [03a], when: "width > 4e6", do: retry, node: {operation_amplitude_factor: "drive / 4", num_averages: "2 * averages"}, tries: 2, then: accept, save: {f01: peak_f},
+   why: "Broadened by the drive, so the centre is uncertain.", seen: "q1"}
+- {id: spec-ok, step: [03a], when: "z >= 6 and edge >= 0.06 and width <= 4e6", do: accept, save: {f01: peak_f},
+   why: "Use the measured peak: the node's fit has locked onto single spikes up to 14 MHz away.", seen: "q1 #4"}
+
+# ---------------------------------------------------------------- 04: pi pulse
+- {id: rabi-sweep-low, step: ["04"], when: "snr < 6 and amp_max < 0.6", do: retry, set: {pi_amp: "min(0.5, 4 * pi_amp)"}, tries: 3, then: search,
+   why: "Hardly any signal, but the sweep was small. Drive harder before blaming the line.", seen: ""}
+- {id: rabi-wrong-line, step: ["04"], when: "snr < 6 and averages >= 1000", do: goto, to: search, reject_line: true, tries: 2,
+   why: "Hardly any contrast even with many averages: this line is not f01.", seen: "q5 at 3.927 GHz (its 1-2 line)"}
+- {id: rabi-weak, step: ["04"], when: "snr < 6", do: retry, node: {num_averages: "4 * averages"}, tries: 1, then: search,
+   why: "Too noisy to judge.", seen: "q1, q3 overnight"}
+- {id: rabi-many-cycles, step: ["04"], when: "(reach < 0.22 or r2 < 0.45) and amp_max > 0.5", do: retry, set: {pi_amp: "amp_max / 6"}, node: {num_averages: "max(averages, 600)"}, tries: 2,
+   why: "The sweep covers many cycles, so the fit can pick the wrong one. Sweep lower.", seen: "q1 #5: fit 0.70, real 0.15"}
+- {id: rabi-too-small-sweep, step: ["04"], when: "reach > 0.9 and pi_amp <= 0.6", do: retry, set: {pi_amp: pi_amp}, tries: 2,
+   why: "The peak is beyond the sweep but within reach of the hardware.", seen: "q5: 0.15 -> 0.35"}
+- {id: rabi-pulse-too-short, step: ["04"], when: "reach > 0.9", do: retry, set: {pi_len: "round4(pi_len * min(4, max(1.5, pi_amp / 0.5)))", pi_amp: 0.45}, tries: 3,
+   why: "Too weak at this length. Lengthen the pulse so that pi lands near half scale.", seen: "q6: 400 -> 1000 ns; q2"}
+- {id: rabi-too-strong, step: ["04"], when: "pi_amp > 0.8", do: retry, set: {pi_len: "round4(2 * pi_len)", pi_amp: "pi_amp / 2"}, tries: 2,
+   why: "Leaves no headroom.", seen: "q3"}
+- {id: rabi-unusable, step: ["04"], when: "averages >= 600 and (pi_err > 0.2 or misfit > 5)", do: review,
+   why: "The fit does not describe the data, so its pi amplitude means nothing.", seen: ""}
+- {id: rabi-not-clean, step: ["04"], when: "misfit > 2.2 or pi_err > 0.08", do: retry, set: {pi_amp: "min(0.9, pi_amp)"}, node: {num_averages: "max(600, 2 * averages)"}, tries: 1, then: accept_flag, save: {pi_amp: pi_amp},
+   why: "Not a plain oscillation: detuned, or a two-photon line. Ramsey will settle which.", seen: "q2 at 3.305 GHz"}
+- {id: rabi-ok, step: ["04"], when: "snr >= 6 and 0.22 <= reach <= 0.9 and pi_amp <= 0.8 and misfit <= 2.2 and pi_err <= 0.08", do: accept, save: {pi_amp: pi_amp},
+   why: "The peak is inside the sweep."}
+
+# ---------------------------------------------------------------- 06: f01 correction, T2*, and proof that the line is f01
+- {id: ram-nothing, step: ["06"], when: "score < 6 and averages < 1500", do: retry, node: {num_averages: "3 * averages", max_wait_time_in_ns: "round4(max(2000, window * 1000 / 3)) + 16", frequency_detuning_in_mhz: "min(4, 9000 / max(2000, window * 1000 / 3))", num_time_points: 250}, tries: 2,
+   why: "No fringe. The usual cause is a window far longer than T2*.", seen: "q3 overnight"}
+- {id: ram-nothing-left, step: ["06"], when: "score < 6", do: goto, to: 03a, tries: 1,
+   why: "Still nothing: f01 or the pi pulse is wrong.", seen: ""}
+- {id: ram-two-photon, step: ["06"], when: "virtual > 0.1 and sign_miss > 3 * sign_tol and doubled < 3 * sign_tol", do: goto, to: search, reject_line: true, tries: 2,
+   why: "The fringe turns twice as fast as the set detuning, so this is a two-photon line.", seen: "q2 at 3.305 GHz"}
+- {id: ram-neighbour, step: ["06"], when: "score >= 6 and sign_miss <= 3 * sign_tol and near_other_qubit(drive_f + offset * 1e6)", do: goto, to: search, reject_line: true, tries: 2,
+   why: "The corrected frequency is another qubit's f01.", seen: ""}
+- {id: ram-split, step: ["06"], when: "second > 0.7 and score >= 6 and averages >= 1000 and (sign_miss > 3 * sign_tol or abs(follow - 1) > 0.25)", do: review,
+   why: "Two fringe frequencies beat against each other: a split line, or not a qubit line. One f01 cannot describe it.", seen: "q6"}
+- {id: ram-too-few-points, step: ["06"], when: "points_per_fringe < 4 or sign_miss > 3 * sign_tol", do: retry, node: {max_wait_time_in_ns: "round4(max(2000, min(window, 4 * T2s) * 1000)) + 16", num_time_points: 300, frequency_detuning_in_mhz: "min(4, max(1.0, 5 / min(window, 4 * T2s)))", num_averages: "max(averages, 1000)"}, tries: 2, then: search,
+   why: "Fringe too fast to follow, or the two traces disagree. Shorter window, more points.", seen: "q5, q2"}
+- {id: ram-not-following, step: ["06"], when: "abs(follow - 1) > 0.25", do: goto, to: search, reject_line: true, tries: 1,
+   why: "The drive was moved and the fringe did not move by the same amount: not a normal f01.", seen: "q2"}
+- {id: ram-big-offset, step: ["06"], when: "abs(offset) > 5", do: goto, to: 03a, set: {f01: "drive_f + offset * 1e6"}, tries: 1,
+   why: "Too far off for Ramsey to be trusted.", seen: ""}
+- {id: ram-recentre, step: ["06"], when: "abs(offset) > 0.08", do: retry, set: {f01: "drive_f + offset * 1e6"}, node: {max_wait_time_in_ns: "ramsey_window(T2s)", frequency_detuning_in_mhz: "ramsey_detuning(T2s)", num_time_points: 300}, tries: 4, then: review,
+   why: "Correct f01 and repeat. The repeat must read zero, which also proves the line is f01.", seen: "q4, q5"}
+- {id: ram-window, step: ["06"], when: "window / T2s < 1.8 or window / T2s > 8", do: retry, node: {max_wait_time_in_ns: "ramsey_window(T2s)", frequency_detuning_in_mhz: "ramsey_detuning(T2s)", num_time_points: 300}, tries: 2,
+   why: "T2* is only reliable when the window is a few times longer.", seen: "q4, q5"}
+- {id: ram-prove-line, step: ["06"], when: "not known and follow != follow", do: retry, set: {f01: "drive_f + 0.4e6"}, node: {frequency_detuning_in_mhz: "max(1.0, ramsey_detuning(T2s))"}, tries: 1,
+   why: "New line and f01 never moved yet: shift the drive by 0.4 MHz on purpose. The fringe must follow.", seen: "q2: a night and most of a day of data on the wrong line"}
+- {id: ram-redo-pi, step: ["06"], when: "score >= 6 and sign_miss <= 3 * sign_tol and abs(offset) <= 0.08 and (known or abs(follow - 1) <= 0.25) and abs(drive_f + offset * 1e6 - rabi_f) * pi_len > 0.25e9", do: goto, to: "04", save: {f01: "drive_f + offset * 1e6", T2s: T2s}, line_proven: true, tries: 1,
+   why: "f01 is settled, but the pi pulse was tuned too far from it for its length.", seen: ""}
+- {id: ram-ok, step: ["06"], when: "score >= 6 and sign_miss <= 3 * sign_tol and abs(offset) <= 0.08 and (known or abs(follow - 1) <= 0.25)", do: accept, save: {f01: "drive_f + offset * 1e6", T2s: T2s}, line_proven: true,
+   why: "Clear fringes at the expected frequency."}
+
+# ---------------------------------------------------------------- above: is there another line 40-350 MHz higher? (03a, only for a line not known before)
+- {id: above-line, step: [above], when: "(z >= 8 and points_on_line >= 2 and not near_other_qubit(peak_f) and not excluded(peak_f)) or (second_z >= 8 and not near_other_qubit(second_f) and not excluded(second_f))", do: review,
+   why: "There is an unexplained line above this one, so this may be the 1-2 line of a warm qubit. It passes every other test.", seen: ""}
+- {id: above-clear, step: [above], when: "z == z", do: accept,
+   why: "Nothing unexplained above: this is the qubit's highest line, as f01 must be."}
+
+# ---------------------------------------------------------------- 07: readout
+- {id: rof-weak, step: [07a], when: "sep_z < 5", do: keep,
+   why: "|g> and |e> are not separated clearly enough to choose a frequency.", seen: "q2"}
+- {id: rof-far, step: [07a], when: "abs(moved) > 2e6 or edge < 0.08", do: keep, flag: "readout optimum lies more than 2 MHz away: worth a frequency-power map",
+   why: "A big jump may land on the other branch. The old setting gave 92 % on q5.", seen: "q5"}
+- {id: rof-ok, step: [07a], when: "sep_z >= 5 and abs(moved) <= 2e6 and edge >= 0.08", do: accept, save: {ro_f: best_f},
+   why: "Clear optimum inside the scan."}
+- {id: rop-top, step: [07c], when: "at_top and best_amp * 1.2 <= limit_ro_amp and best_F < 90", do: retry, set: {ro_amp: best_amp}, tries: 1, then: accept_flag, save: {ro_amp: best_amp},
+   why: "Best at the end of the sweep: look a little higher once.", seen: "q4"}
+- {id: rop-bottom, step: [07c], when: "at_bottom", do: retry, set: {ro_amp: best_amp}, tries: 1, then: accept_flag, save: {ro_amp: best_amp},
+   why: "Best at the start of the sweep: look lower once.", seen: ""}
+- {id: rop-poor, step: [07c], when: "best_F < 60", do: keep,
+   why: "No power separates the states. Leave the setting; 07b decides.", seen: "q2 on the wrong line"}
+- {id: rop-ok, step: [07c], when: "best_F >= 60", do: accept, save: {ro_amp: best_amp},
+   why: "Best power inside the sweep."}
+- {id: iq-poor-line, step: [07b], when: "F < 60 and not line_proven", do: goto, to: search, reject_line: true, tries: 1,
+   why: "The pi pulse does not move the qubit, and the line was never proven.", seen: "q2: 53 %"}
+- {id: iq-poor, step: [07b], when: "F < 60", do: goto, to: 07a, tries: 1,
+   why: "Optimise readout once more.", seen: ""}
+- {id: iq-ok, step: [07b], when: "F >= 60", do: accept, save: {F: F},
+   why: "States are separated well enough for statistics."}
+
+# ---------------------------------------------------------------- T1 / T2 echo (single traces and 100 repetitions)
+- {id: t1-reset-too-short, step: [T1], when: "T > 1.8 * T1", do: retry, set: {T1: T}, tries: 2,
+   why: "The reset wait is taken from the stored T1. That was far too short, which makes this T1 read too long.", seen: ""}
+- {id: dec-weak, step: [T1, T2e], when: "z < 10 or T_err > 0.15", do: retry, node: {num_averages: "2 * averages"}, tries: 1,
+   why: "The decay is too weak to fit. For an echo, first suspect the pi pulse.", seen: "q1 T2e: 27 us, above 2 x T1"}
+- {id: dec-short-window, step: [T1, T2e], when: "window_ratio < 2.8", do: retry, node: {max_wait_time_in_ns: "round4(min(250000, 4.5 * T * 1000 / arm)) + 16"}, tries: 2,
+   why: "The trace never reaches its floor, so the time constant runs away.", seen: "q6 T2e: 54 -> 38.5 us"}
+- {id: dec-long-window, step: [T1, T2e], when: "window_ratio > 15", do: retry, node: {max_wait_time_in_ns: "round4(6 * T * 1000 / arm) + 16"}, tries: 1, then: accept_flag, save: {value: T},
+   why: "Most points sit on the floor.", seen: ""}
+- {id: echo-above-2T1, step: [T2e], when: "T > 2.15 * T1", do: retry, node: {num_averages: "2 * averages", time_scale: "'lin'"}, tries: 1,
+   why: "Not physically possible: T2 echo cannot exceed 2 x T1.", seen: "q1, q2, q6"}
+- {id: dec-few, step: [T1, T2e], when: "n_rep > 1 and n_ok < 80", do: retry, node: {num_averages: "2 * averages"}, tries: 1,
+   why: "Too many repetitions failed.", seen: ""}
+- {id: dec-scatter, step: [T1, T2e], when: "spread > 0.4", do: retry, node: {num_averages: "2 * averages"}, tries: 1, then: accept_flag, save: {value: T},
+   why: "Repetitions disagree by more than 40 %.", seen: "q6 T2e"}
+- {id: dec-ok, step: [T1, T2e], when: "z >= 10 and T_err <= 0.15 and 2.8 <= window_ratio <= 15 and spread <= 0.4", do: accept, save: {value: "median if n_rep > 1 else T"},
+   why: "Clean decay to a flat floor."}
+
+# ---------------------------------------------------------------- T2* statistics
+- {id: t2s-no-fringe, step: [T2star], when: "osc_fraction < 0.2", do: goto, to: "06", tries: 1,
+   why: "No oscillation at all: the pulse sequence or f01 is wrong, however tidy the histogram looks.", seen: "q6: reported 2.4, really 12 us"}
+- {id: t2s-off-frequency, step: [T2star], when: "off_virtual > 0.15", do: goto, to: "06", tries: 1,
+   why: "The fringe is not at the set detuning, so f01 has moved or is wrong.", seen: "q2"}
+- {id: t2s-few, step: [T2star], when: "osc_fraction < 0.8 or n_rep < 80", do: retry, node: {num_averages: "2 * averages"}, tries: 1,
+   why: "Too few good repetitions.", seen: "q1, q2"}
+- {id: t2s-window, step: [T2star], when: "window / median < 1.8", do: retry, node: {max_wait_time_in_ns: "ramsey_window(median)", frequency_detuning_in_mhz: "ramsey_detuning(median)"}, tries: 1,
+   why: "Window too short for this T2*.", seen: ""}
+- {id: t2s-split, step: [T2star], when: "fringe_jump > 0.1 or mean_misfit > 2", do: accept_flag, save: {value: median}, flag: "one frequency does not describe the fringe: line may be split, use the two-frequency fit",
+   why: "A split or drifting line: the single-frequency T2* is only a lower estimate.", seen: "q6"}
+- {id: t2s-above-echo, step: [T2star], when: "median > 1.15 * T2e", do: review,
+   why: "Not physically possible: T2* cannot exceed T2 echo.", seen: "q2"}
+- {id: t2s-ok, step: [T2star], when: "osc_fraction >= 0.8 and n_rep >= 80 and fringe_jump <= 0.1", do: accept, save: {value: median},
+   why: "Every repetition oscillates. The median is used: one bad fit once gave a mean of 5.5 seconds.", seen: "q1"}
+
+# ---------------------------------------------------------------- final: one more Ramsey. Is f01 still where every number above assumed it?
+- {id: fin-unclear, step: [final], when: "score < 6 or sign_miss > 3 * sign_tol", do: goto, to: "06", tries: 1,
+   why: "The closing Ramsey does not show the clean fringe it showed before.", seen: ""}
+- {id: fin-moved, step: [final], when: "abs(offset) > 0.12", do: goto, to: "06", tries: 1,
+   why: "f01 moved during the run (charge or flux jump). Measure again from there; if it moves twice, a person should look.", seen: "q5 moved with q4's flux bias"}
+- {id: fin-ok, step: [final], when: "score >= 6 and sign_miss <= 3 * sign_tol and abs(offset) <= 0.12", do: accept,
+   why: "f01 is still where it was."}
